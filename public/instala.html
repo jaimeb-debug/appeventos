@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Instala la app de Eventos</title>
+  <meta name="theme-color" content="#7a1f35">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/icon-192.png">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Eventos">
+  <!-- Vista previa en WhatsApp -->
+  <meta property="og:title" content="Eventos · Instala la app del grupo">
+  <meta property="og:description" content="Eventos, fotos y sorteo de sitios en la mesa. Toca para instalarla en tu móvil.">
+  <meta property="og:image" content="https://eventos.omni-base.es/og.jpg?v=2">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="670">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:url" content="https://eventos.omni-base.es/instala">
+  <meta property="og:type" content="website">
+  <link rel="stylesheet" href="/styles.css">
+  <style>
+    .steps { margin: 1rem 0 0; padding: 0; list-style: none; counter-reset: s; }
+    .steps li { counter-increment: s; display: flex; gap: .7rem; align-items: flex-start; padding: .6rem 0; border-bottom: 1px solid var(--line); line-height: 1.4; }
+    .steps li:last-child { border-bottom: 0; }
+    .steps li::before { content: counter(s); flex: 0 0 26px; height: 26px; border-radius: 50%; background: var(--wine); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: .85rem; }
+    .ico { display: inline-block; padding: 0 .35rem; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+    .done { text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="login-wrap"><div class="login-card">
+    <img class="login-logo" src="/icons/icon-192.png" alt="">
+    <h1>Eventos</h1>
+    <p class="sub">La app del grupo: eventos, fotos y sitios en la mesa.</p>
+    <div id="box"></div>
+    <p class="small muted" style="text-align:center;margin-top:1.2rem"><a href="/">Entrar sin instalar →</a></p>
+  </div></div>
+
+<script>
+(() => {
+  const box = document.getElementById('box');
+  const ua = navigator.userAgent;
+  const isIOS = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isAndroid = /Android/.test(ua);
+  const inApp = /WhatsApp|FBAN|FBAV|Instagram|Line\/|; wv\)/i.test(ua);
+  const isSafari = isIOS && /Safari/.test(ua) && !/CriOS|FxiOS|EdgiOS|GSA/.test(ua) && !inApp;
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  let deferred = null;
+
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+
+  if (standalone) {
+    box.innerHTML = `<div class="notice ok done">✅ Ya tienes la app instalada.</div><a class="btn block" href="/">Abrir la app</a>`;
+    return;
+  }
+
+  if (isIOS) {
+    if (!isSafari) {
+      box.innerHTML = `
+        <div class="notice info">En iPhone solo se puede instalar desde <b>Safari</b>.</div>
+        <ol class="steps">
+          <li><span>Toca <b>Copiar enlace</b> aquí abajo.</span></li>
+          <li><span>Abre <b>Safari</b> y pega el enlace en la barra de direcciones.</span></li>
+          <li><span>Sigue los pasos que verás allí.</span></li>
+        </ol>
+        <button class="btn block" id="copy">📋 Copiar enlace</button>`;
+      document.getElementById('copy').onclick = async (e) => {
+        try { await navigator.clipboard.writeText(location.href); e.target.textContent = '✔ Copiado'; } catch { prompt('Copia este enlace:', location.href); }
+      };
+      return;
+    }
+    box.innerHTML = `
+      <ol class="steps">
+        <li><span>Toca el botón <b>Compartir</b> <span class="ico">⬆️</span> (abajo en el centro, o arriba a la derecha en iPad).</span></li>
+        <li><span>Desliza y toca <b>«Añadir a pantalla de inicio»</b> <span class="ico">➕</span></span></li>
+        <li><span>Pulsa <b>Añadir</b>. Abre la app desde el icono <b>Eventos</b> de tu pantalla de inicio.</span></li>
+      </ol>
+      <p class="small muted">Dentro de la app podrás activar el acceso con Face ID / huella y las notificaciones.</p>`;
+    return;
+  }
+
+  if (isAndroid && inApp) {
+    // Navegador interno de WhatsApp: abrir en Chrome
+    const intent = `intent://${location.host}${location.pathname}#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(location.href)};end`;
+    box.innerHTML = `
+      <div class="notice info">Para instalarla hay que abrir esta página en <b>Chrome</b>.</div>
+      <a class="btn block" href="${intent}">Abrir en Chrome</a>
+      <p class="small muted" style="margin-top:.8rem">Si no funciona: toca el menú <b>⋮</b> de arriba y elige <b>«Abrir en Chrome»</b> o <b>«Abrir en el navegador»</b>.</p>`;
+    return;
+  }
+
+  // Android / escritorio con Chrome, Edge, Samsung Internet…
+  const fallback = `
+    <ol class="steps">
+      <li><span>Toca el menú <b>⋮</b> del navegador (arriba a la derecha).</span></li>
+      <li><span>Elige <b>«Instalar aplicación»</b> o <b>«Añadir a pantalla de inicio»</b>.</span></li>
+      <li><span>Confirma y abre la app desde el icono <b>Eventos</b>.</span></li>
+    </ol>`;
+  box.innerHTML = `<div id="auto"><div class="spinner"></div></div>`;
+  const showFallback = () => { if (!deferred) document.getElementById('auto').innerHTML = fallback; };
+  const t = setTimeout(showFallback, 2500);
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault(); deferred = e; clearTimeout(t);
+    document.getElementById('auto').innerHTML = `<button class="btn gold block" id="inst" style="font-size:1.1rem;padding:1rem">📲 Instalar la app</button>`;
+    document.getElementById('inst').onclick = async () => {
+      deferred.prompt();
+      const { outcome } = await deferred.userChoice;
+      deferred = null;
+      document.getElementById('auto').innerHTML = outcome === 'accepted'
+        ? `<div class="notice ok done">✅ ¡Instalada! Búscala en tu pantalla de inicio como <b>Eventos</b>.</div>`
+        : fallback;
+    };
+  });
+  window.addEventListener('appinstalled', () => {
+    document.getElementById('auto').innerHTML = `<div class="notice ok done">✅ ¡Instalada! Búscala en tu pantalla de inicio como <b>Eventos</b>.</div>`;
+  });
+})();
+</script>
+</body>
+</html>

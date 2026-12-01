@@ -1,0 +1,26 @@
+{
+  "name": "eventos-amigos",
+  "version": "1.0.0",
+  "description": "PWA para gestionar eventos de amigos",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "import": "node --no-warnings server.js --import"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "@simplewebauthn/browser": "^13.3.0",
+    "@simplewebauthn/server": "^13.3.3",
+    "cookie-parser": "^1.4.7",
+    "exceljs": "^4.4.0",
+    "express": "^5.3.0",
+    "multer": "^2.5.0",
+    "web-push": "^4.0.0"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "overrides": {
+    "uuid": "^11.1.1"
+  }
+}
