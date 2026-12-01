@@ -81,3 +81,4 @@ seed/amigos.xlsx ← carga inicial de usuarios
 public/          ← la app (HTML/CSS/JS, service worker, manifest, iconos)
 ```
 "# appeventos" 
+"# appeventos" 
