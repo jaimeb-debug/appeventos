@@ -89,4 +89,4 @@ function seatTable(people, seats, shape, partnerOf, maxAttempts = 400) {
   return null;
 }
 
-module.exports = { seatTable, seatGeometry, conflicts };
+module.exports = { seatTable, seatGeometry, conflicts, shuffle };

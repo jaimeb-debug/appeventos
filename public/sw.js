@@ -1,5 +1,5 @@
 // Service worker: caché de la app + notificaciones push
-const CACHE = 'eventos-v2';
+const CACHE = 'eventos-v4';
 const SHELL = ['/', '/index.html', '/styles.css', '/app.js', '/vendor/webauthn.js', '/manifest.webmanifest', '/icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {

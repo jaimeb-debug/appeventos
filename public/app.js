@@ -528,17 +528,46 @@ function tabSeats(sec, data) {
     sec.innerHTML = `<div class="empty-state"><div class="big">🍽️</div><p>${state.me.isAdmin ? 'Aún no has sorteado los sitios. Ve a «Configurar».' : 'Los sitios todavía no se han sorteado.'}</p></div>`;
     return;
   }
-  let myTable = null;
-  if (myAid) myTable = tables.find(t => t.seating?.includes(myAid));
+  const list = tables.filter(t => t.seating);
+  let idx = Math.max(0, myAid ? list.findIndex(t => t.seating.includes(myAid)) : 0);
+  const myTable = myAid ? list.find(t => t.seating.includes(myAid)) : null;
+  const many = list.length > 1;
   sec.innerHTML = `
     ${state.me.isAdmin && !ev.seating_published ? '<div class="notice info">Solo tú ves este sorteo. Publícalo desde «Configurar» para que lo vean los demás.</div>' : ''}
     ${myTable ? `<div class="notice ok">Te sientas en <b>${esc(myTable.name)}</b> ✨</div>` : ''}
-    ${tables.filter(t => t.seating).map(t => `
-      <div class="card table-block">
-        <h3>${esc(t.name)} <span class="small muted">${t.seating.filter(x => x != null).length}/${t.seats}</span></h3>
+    ${many ? `<div class="table-nav">
+      <button class="btn ghost small shrink" id="prev" aria-label="Mesa anterior">‹</button>
+      <div class="table-dots">${list.map((t, i) => `<button data-i="${i}" class="${t === myTable ? 'mine' : ''}" aria-label="${esc(t.name)}"></button>`).join('')}</div>
+      <button class="btn ghost small shrink" id="next" aria-label="Mesa siguiente">›</button>
+    </div>` : ''}
+    <div id="tview"></div>`;
+  const view = qs('#tview', sec);
+  function show(i, dir = 0) {
+    idx = (i + list.length) % list.length;
+    const t = list[idx];
+    view.innerHTML = `<div class="card table-block ${dir ? (dir > 0 ? 'slide-l' : 'slide-r') : ''}">
+        <h3 style="margin-bottom:.1rem">${esc(t.name)}</h3>
+        <p class="small muted" style="margin:0 0 .6rem">${many ? `Mesa ${idx + 1} de ${list.length} · ` : ''}${t.seating.filter(x => x != null).length}/${t.seats} sitios${t === myTable ? ' · <b style="color:var(--ok)">tu mesa</b>' : ''}</p>
         ${renderTable(t, byId, myAid, partnerAids)}
-      </div>`).join('')}`;
-  if (myTable) setTimeout(() => qs('.seat.me', sec)?.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' }), 100);
+      </div>`;
+    qsa('.table-dots button', sec).forEach((b, k) => b.classList.toggle('active', k === idx));
+    if (t === myTable) setTimeout(() => qs('.seat.me', view)?.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' }), 100);
+  }
+  if (many) {
+    qs('#prev', sec).onclick = () => show(idx - 1, -1);
+    qs('#next', sec).onclick = () => show(idx + 1, 1);
+    qsa('.table-dots button', sec).forEach(b => b.onclick = () => { const i = Number(b.dataset.i); show(i, i > idx ? 1 : -1); });
+    // Deslizar con el dedo para cambiar de mesa
+    let x0 = null, y0 = null;
+    view.addEventListener('touchstart', e => { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; }, { passive: true });
+    view.addEventListener('touchend', e => {
+      if (x0 == null) return;
+      const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0;
+      x0 = null;
+      if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) show(idx + (dx < 0 ? 1 : -1), dx < 0 ? 1 : -1);
+    }, { passive: true });
+  }
+  show(idx);
 }
 
 // ---------- Configuración (admin) ----------
@@ -547,24 +576,42 @@ async function tabConfig(sec, data) {
   const users = await api('/api/admin/users');
   const others = users.filter(u => !u.isAdmin);
   const att = data.attendees;
-  const byId = new Map(att.map(a => [a.id, a]));
   const inEvent = new Set(att.filter(a => a.userId).map(a => a.userId));
+  const guests = att.filter(a => a.isGuest);
   const reload = () => viewEvent(id, 'config');
-
-  // Estado local de mesas
-  let tables = data.tables.map(t => ({ name: t.name, seats: t.seats, shape: t.shape, pool: [...t.pool] }));
   const drawn = data.tables.some(t => t.seating);
+  const cfg = { count: data.tables.length || 1, seats: data.tables[0]?.seats || 8, shape: data.tables[0]?.shape || 'rect' };
+
+  // Parejas según el listado de usuarios: chico a la izquierda, chica a la derecha
+  const byUid = new Map(others.map(u => [u.id, u]));
+  const byName = (x, y) => x.name.localeCompare(y.name, 'es');
+  const used = new Set(), couples = [];
+  for (const u of [...others].sort(byName)) {
+    const p = u.partnerId && byUid.get(u.partnerId);
+    if (!p || used.has(u.id) || used.has(p.id)) continue;
+    const [left, right] = (u.gender === 'F' && p.gender !== 'F') ? [p, u] : [u, p];
+    couples.push([left, right]); used.add(u.id); used.add(p.id);
+  }
+  const singles = others.filter(u => !used.has(u.id)).sort(byName);
+  const menS = singles.filter(u => u.gender !== 'F'), womenS = singles.filter(u => u.gender === 'F');
+  const box = (u) => `<label class="${u.gender || ''}"><input type="checkbox" value="${u.id}" ${inEvent.has(u.id) ? 'checked' : ''}>${esc(u.name)}</label>`;
+  const guestBox = (a) => `<div class="guest-row ${a.gender || ''}"><span>${esc(a.name)} <span class="small muted">(invitado)</span></span><button data-delg="${a.id}" title="Quitar">×</button></div>`;
+  const col = (list, g) => list.map(box).join('') + guests.filter(a => (g === 'F') === (a.gender === 'F')).map(guestBox).join('');
 
   sec.innerHTML = `
     <div class="card">
       <div class="section-title"><h3><span class="step">1</span>Asistentes</h3>
         <span class="row shrink"><button class="btn ghost small" id="all">Todos</button><button class="btn ghost small" id="none">Ninguno</button></span></div>
-      <div class="checklist" id="cl">${others.map(u => `
-        <label><input type="checkbox" value="${u.id}" ${inEvent.has(u.id) ? 'checked' : ''}>${esc(u.name)}</label>`).join('')}</div>
+      <p class="small muted" style="margin-top:0">Las parejas (según el listado de usuarios) van en la misma fila. Nunca se sentarán juntas, enfrente ni en diagonal.</p>
+      <div class="att-grid" id="cl">
+        <div class="att-head M">Chicos</div><div></div><div class="att-head F">Chicas</div>
+        ${couples.map(([m, f]) => `${box(m)}<div class="heart">💑</div>${box(f)}`).join('')}
+        ${singles.length || guests.length ? `<div class="att-sep">Sin pareja</div>
+          <div class="att-col">${col(menS, 'M')}</div><div></div><div class="att-col">${col(womenS, 'F')}</div>` : ''}
+      </div>
       <button class="btn" id="saveAtt" style="margin-top:.8rem">Guardar asistentes</button>
-      <h3 style="margin-top:1.2rem">Invitados ad hoc</h3>
+      <h3 style="margin-top:1.2rem">Añadir invitado</h3>
       <p class="small muted" style="margin-top:0">Personas que no usan la app pero participan en el sorteo.</p>
-      <div class="chips" style="margin-bottom:.6rem">${att.filter(a => a.isGuest).map(a => personChip(a, ` <button data-delg="${a.id}" title="Quitar">×</button>`)).join('') || '<span class="muted small">Ninguno</span>'}</div>
       <form id="gf" class="row">
         <input id="gn" placeholder="Nombre del invitado" required>
         <select id="gg" class="shrink" style="width:auto"><option value="M">Chico</option><option value="F">Chica</option></select>
@@ -573,34 +620,18 @@ async function tabConfig(sec, data) {
     </div>
 
     <div class="card">
-      <div class="section-title"><h3><span class="step">2</span>Parejas</h3>
-        <button class="btn ghost small shrink" id="sugg">↻ Cargar parejas registradas</button></div>
-      <p class="small muted" style="margin-top:0">No se sentarán juntas, ni enfrente, ni en diagonal enfrente.</p>
-      <div class="chips" id="cp" style="margin-bottom:.6rem"></div>
-      <div class="row">
-        <select id="pa"><option value="">Persona 1</option>${att.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select>
-        <select id="pb"><option value="">Persona 2</option>${att.map(a => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select>
-        <button class="btn secondary shrink" id="addp">Añadir</button>
+      <div class="section-title"><h3><span class="step">2</span>Mesas</h3></div>
+      <div class="row" style="align-items:flex-end">
+        <div><label>Tipo de mesa</label><select id="nsh"><option value="rect">Rectangular</option><option value="round" ${cfg.shape === 'round' ? 'selected' : ''}>Redonda</option></select></div>
+        <div><label>Nº de mesas</label><input type="number" id="nt" min="1" max="30" value="${cfg.count}"></div>
+        <div><label>Asistentes por mesa</label><input type="number" id="ns" min="2" max="100" value="${cfg.seats}"></div>
       </div>
+      <p class="small" id="cap" style="margin:.7rem 0 0"></p>
     </div>
 
     <div class="card">
-      <div class="section-title"><h3><span class="step">3</span>Mesas</h3></div>
-      <div class="row">
-        <div><label>Nº de mesas</label><input type="number" id="nt" min="1" max="30" value="${tables.length || 1}"></div>
-        <div><label>Personas por mesa</label><input type="number" id="ns" min="2" max="60" value="${tables[0]?.seats || Math.max(2, att.length)}"></div>
-        <div><label>Forma</label><select id="nsh"><option value="rect">Rectangular</option><option value="round" ${tables[0]?.shape === 'round' ? 'selected' : ''}>Redonda</option></select></div>
-      </div>
-      <button class="btn ghost small" id="gen" style="margin-top:.6rem">Aplicar a todas las mesas</button>
-      <div id="tcfg" style="margin-top:1rem"></div>
-      <h3 style="margin-top:1rem">¿Quién se sortea en cada mesa?</h3>
-      <div class="row" style="margin-bottom:.5rem"><button class="btn ghost small shrink" id="auto">🎲 Repartir al azar a los que no tienen mesa</button><button class="btn ghost small shrink" id="clr">Vaciar</button></div>
-      <table class="assign-table" id="asg"></table>
-      <button class="btn" id="saveT" style="margin-top:1rem">Guardar mesas</button>
-    </div>
-
-    <div class="card">
-      <div class="section-title"><h3><span class="step">4</span>Sorteo</h3></div>
+      <div class="section-title"><h3><span class="step">3</span>Sorteo</h3></div>
+      <p class="small muted" style="margin-top:0">Reparte a todos los asistentes entre las mesas al azar.</p>
       <div class="row">
         <button class="btn gold" id="draw">🎲 ${drawn ? 'Volver a sortear' : 'Sortear sitios'}</button>
         ${drawn ? `<button class="btn ${data.event.seating_published ? 'ghost' : ''}" id="pub">${data.event.seating_published ? 'Ocultar a los asistentes' : '📣 Publicar a los asistentes'}</button>` : ''}
@@ -608,117 +639,37 @@ async function tabConfig(sec, data) {
       ${drawn ? `<p class="small muted">${data.event.seating_published ? '✅ Publicado: los asistentes ya lo ven.' : 'Sin publicar: solo tú lo ves.'} <a href="#/event/${id}/seats">Ver mesas →</a></p>` : ''}
     </div>`;
 
+  const checkedIds = () => qsa('#cl input:checked', sec).map(i => Number(i.value));
+  const readCfg = () => ({ count: Number(qs('#nt', sec).value) || 0, seats: Number(qs('#ns', sec).value) || 0, shape: qs('#nsh', sec).value });
+  function updateCap() {
+    const n = checkedIds().length + guests.length, c = readCfg(), plazas = c.count * c.seats;
+    const el = qs('#cap', sec);
+    el.textContent = `${n} asistentes · ${plazas} plazas` + (n > plazas ? ' — faltan plazas' : '');
+    el.style.color = n > plazas ? 'var(--danger)' : 'var(--muted)';
+  }
+  qsa('#cl input, #nt, #ns', sec).forEach(i => i.addEventListener('input', updateCap));
+  updateCap();
+
   // 1. Asistentes
-  qs('#all', sec).onclick = () => qsa('#cl input', sec).forEach(i => i.checked = true);
-  qs('#none', sec).onclick = () => qsa('#cl input', sec).forEach(i => i.checked = false);
-  qs('#saveAtt', sec).onclick = async () => {
-    const ids = qsa('#cl input:checked', sec).map(i => Number(i.value));
-    await api(`/api/events/${id}/attendees`, { method: 'PUT', body: { userIds: ids } });
-    // Cargar parejas automáticamente si aún no hay ninguna
-    if (!data.couples.length) {
-      const s = await api(`/api/events/${id}/suggested-couples`);
-      if (s.length) await api(`/api/events/${id}/couples`, { method: 'PUT', body: { pairs: s.map(p => [p.a, p.b]) } });
-    }
-    toast('Asistentes guardados'); reload();
-  };
+  qs('#all', sec).onclick = () => { qsa('#cl input', sec).forEach(i => i.checked = true); updateCap(); };
+  qs('#none', sec).onclick = () => { qsa('#cl input', sec).forEach(i => i.checked = false); updateCap(); };
+  const saveAttendees = () => api(`/api/events/${id}/attendees`, { method: 'PUT', body: { userIds: checkedIds() } });
+  qs('#saveAtt', sec).onclick = async () => { await saveAttendees(); toast('Asistentes guardados'); reload(); };
   qs('#gf', sec).onsubmit = async (e) => {
     e.preventDefault();
+    await saveAttendees();
     await api(`/api/events/${id}/guests`, { method: 'POST', body: { name: qs('#gn', sec).value, gender: qs('#gg', sec).value } });
     reload();
   };
   qsa('[data-delg]', sec).forEach(b => b.onclick = async () => { await api(`/api/events/${id}/attendees/${b.dataset.delg}`, { method: 'DELETE' }); reload(); });
 
-  // 2. Parejas
-  let pairs = data.couples.map(c => [c.a, c.b]);
-  const savePairs = async () => { await api(`/api/events/${id}/couples`, { method: 'PUT', body: { pairs } }); renderPairs(); toast('Parejas guardadas'); };
-  function renderPairs() {
-    qs('#cp', sec).innerHTML = pairs.length ? pairs.map(([a, b], i) =>
-      `<span class="chip">💑 ${esc(byId.get(a)?.name)} & ${esc(byId.get(b)?.name)} <button data-delp="${i}">×</button></span>`).join('')
-      : '<span class="muted small">Sin parejas definidas</span>';
-    qsa('[data-delp]', sec).forEach(b => b.onclick = () => { pairs.splice(Number(b.dataset.delp), 1); savePairs(); });
-  }
-  renderPairs();
-  qs('#addp', sec).onclick = () => {
-    const a = Number(qs('#pa', sec).value), b = Number(qs('#pb', sec).value);
-    if (!a || !b || a === b) return toast('Elige dos personas distintas');
-    if (pairs.some(([x, y]) => (x === a && y === b) || (x === b && y === a))) return toast('Ya existe');
-    pairs.push([a, b]); savePairs();
-  };
-  qs('#sugg', sec).onclick = async () => {
-    const s = await api(`/api/events/${id}/suggested-couples`);
-    for (const p of s) if (!pairs.some(([x, y]) => (x === p.a && y === p.b) || (x === p.b && y === p.a))) pairs.push([p.a, p.b]);
-    savePairs();
-  };
-
-  // 3. Mesas
-  function renderTablesCfg() {
-    qs('#tcfg', sec).innerHTML = tables.map((t, i) => `
-      <div class="table-cfg row" data-t="${i}">
-        <input data-k="name" value="${esc(t.name)}" placeholder="Nombre" style="flex:1 1 100%">
-        <input data-k="seats" type="number" min="1" max="100" value="${t.seats}" class="shrink" style="width:80px" title="Plazas">
-        <select data-k="shape" class="shrink" style="width:auto"><option value="rect">▭ Rect.</option><option value="round" ${t.shape === 'round' ? 'selected' : ''}>◯ Redonda</option></select>
-        <span class="counter shrink ${t.pool.length > t.seats ? 'over' : t.pool.length === t.seats ? 'full' : ''}">${t.pool.length}/${t.seats}</span>
-      </div>`).join('');
-    qsa('[data-t]', sec).forEach(row => {
-      const t = tables[Number(row.dataset.t)];
-      qsa('[data-k]', row).forEach(inp => inp.onchange = () => {
-        t[inp.dataset.k] = inp.dataset.k === 'seats' ? Number(inp.value) : inp.value;
-        renderTablesCfg(); renderAssign();
-      });
-    });
-  }
-  function tableOf(aid) { return tables.findIndex(t => t.pool.includes(aid)); }
-  function renderAssign() {
-    const opts = (sel) => `<option value="-1">— sin mesa —</option>` + tables.map((t, i) => `<option value="${i}" ${i === sel ? 'selected' : ''}>${esc(t.name)}</option>`).join('');
-    qs('#asg', sec).innerHTML = att.length ? att.map(a => `<tr><td>${personChip(a)}</td><td style="width:50%"><select data-a="${a.id}">${opts(tableOf(a.id))}</select></td></tr>`).join('')
-      : '<tr><td class="muted">Añade asistentes primero.</td></tr>';
-    qsa('[data-a]', sec).forEach(s => s.onchange = () => {
-      const aid = Number(s.dataset.a);
-      tables.forEach(t => t.pool = t.pool.filter(x => x !== aid));
-      const ti = Number(s.value);
-      if (ti >= 0) tables[ti].pool.push(aid);
-      renderTablesCfg();
-    });
-  }
-  renderTablesCfg(); renderAssign();
-
-  qs('#gen', sec).onclick = () => {
-    const n = Math.max(1, Number(qs('#nt', sec).value) || 1);
-    const seats = Math.max(1, Number(qs('#ns', sec).value) || 2);
-    const shape = qs('#nsh', sec).value;
-    const old = tables;
-    tables = Array.from({ length: n }, (_, i) => ({ name: old[i]?.name || `Mesa ${i + 1}`, seats, shape, pool: old[i]?.pool || [] }));
-    renderTablesCfg(); renderAssign();
-  };
-  qs('#auto', sec).onclick = () => {
-    if (!tables.length) return toast('Crea primero las mesas');
-    const free = att.map(a => a.id).filter(aid => tableOf(aid) < 0);
-    // Barajar
-    for (let i = free.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [free[i], free[j]] = [free[j], free[i]]; }
-    for (const aid of free) {
-      // A la mesa con más hueco relativo
-      const ti = tables.map((t, i) => [i, t.seats - t.pool.length]).filter(([, h]) => h > 0).sort((x, y) => y[1] - x[1])[0]?.[0];
-      if (ti == null) { toast('No hay plazas suficientes para todos'); break; }
-      tables[ti].pool.push(aid);
-    }
-    renderTablesCfg(); renderAssign();
-  };
-  qs('#clr', sec).onclick = () => { tables.forEach(t => t.pool = []); renderTablesCfg(); renderAssign(); };
-  qs('#saveT', sec).onclick = async () => {
-    try {
-      await api(`/api/events/${id}/tables`, { method: 'PUT', body: { tables } });
-      const unassigned = att.filter(a => tableOf(a.id) < 0).length;
-      toast(unassigned ? `Mesas guardadas (${unassigned} sin mesa)` : 'Mesas guardadas');
-      reload();
-    } catch (e) { toast(e.message); }
-  };
-
-  // 4. Sorteo
+  // 3. Sorteo: guarda asistentes y mesas, y sortea
   qs('#draw', sec).onclick = async () => {
+    const c = readCfg();
+    if (c.count < 1 || c.seats < 2) return toast('Indica el número de mesas y los asistentes por mesa');
     try {
-      // Guardar primero la configuración de mesas actual
-      await api(`/api/events/${id}/tables`, { method: 'PUT', body: { tables } });
-      await api(`/api/events/${id}/draw`, { method: 'POST' });
+      await saveAttendees();
+      await api(`/api/events/${id}/draw`, { method: 'POST', body: c });
       toast('¡Sorteo hecho!'); go(`#/event/${id}/seats`);
     } catch (e) { toast(e.message); }
   };

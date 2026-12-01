@@ -11,7 +11,7 @@ const {
   generateRegistrationOptions, verifyRegistrationResponse,
   generateAuthenticationOptions, verifyAuthenticationResponse,
 } = require('@simplewebauthn/server');
-const { seatTable } = require('./seating');
+const { seatTable, shuffle } = require('./seating');
 const cfg = require('./config');
 
 // ---------- Rutas de datos ----------
@@ -532,46 +532,77 @@ app.get('/api/events/:id/suggested-couples', auth, admin, eventGuard, (req, res)
   res.json(rows);
 });
 
-app.put('/api/events/:id/tables', auth, admin, eventGuard, (req, res) => {
-  const tables = req.body?.tables || [];
-  const valid = new Set(q('SELECT id FROM attendees WHERE event_id = ?').all(req.eventId).map(r => r.id));
-  for (const t of tables) {
-    if (!(t.seats >= 1 && t.seats <= 100)) return res.status(400).json({ error: `Plazas no válidas en ${t.name}` });
-    if ((t.pool || []).length > t.seats) return res.status(400).json({ error: `En «${t.name}» hay más personas (${t.pool.length}) que plazas (${t.seats}).` });
+// Parejas del evento: se toman del listado de usuarios (Excel), solo si ambos asisten
+function eventPartners(eventId) {
+  const partnerOf = new Map();
+  const rows = q(`SELECT a1.id AS a, a2.id AS b FROM attendees a1
+      JOIN users u ON u.id = a1.user_id
+      JOIN attendees a2 ON a2.event_id = a1.event_id AND a2.user_id = u.partner_id
+      WHERE a1.event_id = ? AND a1.id < a2.id`).all(eventId);
+  for (const { a, b } of rows) {
+    if (!partnerOf.has(a)) partnerOf.set(a, new Set());
+    if (!partnerOf.has(b)) partnerOf.set(b, new Set());
+    partnerOf.get(a).add(b); partnerOf.get(b).add(a);
   }
-  const seen = new Set();
-  for (const t of tables) for (const a of t.pool || []) {
-    if (seen.has(a)) return res.status(400).json({ error: 'Hay personas asignadas a más de una mesa.' });
-    seen.add(a);
-  }
+  return partnerOf;
+}
+
+// Guarda la configuración de mesas: tipo, nº de mesas y asistentes por mesa
+function saveTableConfig(eventId, cfg) {
+  const count = Number(cfg.count), seats = Number(cfg.seats);
+  if (!(count >= 1 && count <= 30)) throw new Error('Número de mesas no válido (1-30).');
+  if (!(seats >= 2 && seats <= 100)) throw new Error('Asistentes por mesa no válido (2-100).');
+  const shape = cfg.shape === 'round' ? 'round' : 'rect';
   tx(() => {
-    q('DELETE FROM event_tables WHERE event_id = ?').run(req.eventId);
-    q('UPDATE events SET seating_published = 0 WHERE id = ?').run(req.eventId);
-    tables.forEach((t, i) => {
-      const r = q('INSERT INTO event_tables (event_id, position, name, seats, shape) VALUES (?, ?, ?, ?, ?)')
-        .run(req.eventId, i, t.name?.trim() || `Mesa ${i + 1}`, Number(t.seats), t.shape === 'round' ? 'round' : 'rect');
-      for (const a of t.pool || []) if (valid.has(a)) q('INSERT INTO table_pool (table_id, attendee_id) VALUES (?, ?)').run(r.lastInsertRowid, a);
-    });
+    q('DELETE FROM event_tables WHERE event_id = ?').run(eventId);
+    q('UPDATE events SET seating_published = 0 WHERE id = ?').run(eventId);
+    for (let i = 0; i < count; i++) {
+      q('INSERT INTO event_tables (event_id, position, name, seats, shape) VALUES (?, ?, ?, ?, ?)')
+        .run(eventId, i, count === 1 ? 'Mesa' : `Mesa ${i + 1}`, seats, shape);
+    }
   });
+}
+
+app.put('/api/events/:id/tables', auth, admin, eventGuard, (req, res) => {
+  try { saveTableConfig(req.eventId, req.body || {}); } catch (e) { return res.status(400).json({ error: e.message }); }
   res.json({ ok: true });
 });
 
 app.post('/api/events/:id/draw', auth, admin, eventGuard, (req, res) => {
+  // Si llega la configuración, se guarda antes de sortear
+  if (req.body && req.body.count) {
+    try { saveTableConfig(req.eventId, req.body); } catch (e) { return res.status(400).json({ error: e.message }); }
+  }
   const tables = q('SELECT * FROM event_tables WHERE event_id = ? ORDER BY position').all(req.eventId);
-  if (!tables.length) return res.status(400).json({ error: 'Configura primero las mesas.' });
-  const partnerOf = new Map();
-  for (const c of q('SELECT a_id, b_id FROM couples WHERE event_id = ?').all(req.eventId)) {
-    if (!partnerOf.has(c.a_id)) partnerOf.set(c.a_id, new Set());
-    if (!partnerOf.has(c.b_id)) partnerOf.set(c.b_id, new Set());
-    partnerOf.get(c.a_id).add(c.b_id); partnerOf.get(c.b_id).add(c.a_id);
+  if (!tables.length) return res.status(400).json({ error: 'Indica el número de mesas y los asistentes por mesa.' });
+  const people = q('SELECT id FROM attendees WHERE event_id = ?').all(req.eventId).map(r => r.id);
+  if (!people.length) return res.status(400).json({ error: 'No hay asistentes en el evento.' });
+  const capacity = tables.reduce((s, t) => s + t.seats, 0);
+  if (people.length > capacity) return res.status(400).json({ error: `Hay ${people.length} asistentes y solo ${capacity} plazas. Añade mesas o plazas por mesa.` });
+  const partnerOf = eventPartners(req.eventId);
+
+  // Reparto equilibrado: cuántas personas van a cada mesa
+  const sizes = tables.map(() => 0);
+  for (let k = 0; k < people.length; k++) {
+    let best = -1;
+    sizes.forEach((n, i) => { if (n < tables[i].seats && (best < 0 || n < sizes[best])) best = i; });
+    sizes[best]++;
   }
-  const results = [];
-  for (const t of tables) {
-    const pool = q('SELECT attendee_id FROM table_pool WHERE table_id = ?').all(t.id).map(r => r.attendee_id);
-    const r = seatTable(pool, t.seats, t.shape, partnerOf);
-    if (!r) return res.status(400).json({ error: `No es posible sentar «${t.name}» sin que alguna pareja quede junta o enfrente. Prueba con más plazas, otra forma de mesa o reparte las parejas entre mesas.` });
-    results.push([t, r]);
+
+  let results = null;
+  for (let attempt = 0; attempt < 60 && !results; attempt++) {
+    const order = shuffle(people);
+    const out = [];
+    let pos = 0, ok = true;
+    for (let i = 0; i < tables.length; i++) {
+      const group = order.slice(pos, pos + sizes[i]); pos += sizes[i];
+      const r = seatTable(group, tables[i].seats, tables[i].shape, partnerOf, 40);
+      if (!r) { ok = false; break; }
+      out.push([tables[i], r]);
+    }
+    if (ok) results = out;
   }
+  if (!results) return res.status(400).json({ error: 'No es posible sentar a todos sin que alguna pareja quede junta o enfrente. Prueba con más mesas, más plazas u otro tipo de mesa.' });
   tx(() => {
     for (const [t, r] of results) {
       q('DELETE FROM seating WHERE table_id = ?').run(t.id);
